@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>QCM — Tirage aléatoire</title>
+<!--
+  ============================================================
+  MINI QCM — MODE D'EMPLOI
+  ============================================================
+  1) VOS QUESTIONS : modifiez la banque ci-dessous (const BANQUE).
+     Question à choix unique : { q: "énoncé", choix: ["a","b","c"], bonne: 0 }
+       "bonne" = index du bon choix (0 = premier choix, 1 = deuxième...).
+     Question à choix multiples (l'élève coche TOUTES les bonnes réponses) :
+       { q: "énoncé", choix: ["a","b","c","d"], bonnes: [0, 2] }
+       "bonnes" = tableau des index des bonnes réponses (2 ou plus possible).
+  2) NOMBRE DE QUESTIONS TIRÉES : const NB_QUESTIONS.
+  3) ENVOI DES SCORES VERS GOOGLE SHEETS :
+     a. Créez une feuille Google Sheets.
+     b. Extensions → Apps Script, collez le script ci-dessous.
+     c. Déployer → Nouveau déploiement → type "Application Web"
+        - Exécuter en tant que : Moi
+        - Accès : Tout le monde
+     d. Copiez l'URL obtenue et collez-la dans CONFIG.URL_SCRIPT.
+  SCRIPT APPS SCRIPT À COLLER :
+  --------------------------------
+  function doPost(e) {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    let sh = ss.getSheetByName('Résultats') || ss.insertSheet('Résultats');
+    if (sh.getLastRow() === 0) {
+      sh.appendRow(['Horodatage', 'Nom', 'Score', 'Total', 'Détail']);
+    }
+    const d = JSON.parse(e.postData.contents);
+    sh.appendRow([new Date(), d.nom, d.score, d.total, d.detail]);
+    return ContentService.createTextOutput('OK');
+  }
+  --------------------------------
+  Note : sans URL de script configurée, le QCM fonctionne quand même
+  (le score est affiché à l'élève, l'envoi est simplement ignoré).
+  ============================================================
+-->
+<style>
+  :root {
+    font-family: Inter, system-ui, sans-serif;
+    color: #111827;
+    background: #f1f5f9;
+    --accent: #4f46e5;
+    --ok: #16a34a;
+    --ko: #dc2626;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: flex; justify-content: center; padding: 24px 12px; }
+  main { width: 100%; max-width: 640px; }
+  .card {
+    background: #fff; border-radius: 16px; padding: 28px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.08); margin-bottom: 16px;
+  }
+  h1 { font-size: 1.4rem; margin: 0 0 6px; }
+  .sous { color: #64748b; margin: 0 0 20px; font-size: .95rem; }
+  label { display: block; font-weight: 600; margin-bottom: 6px; }
+  input[type=text] {
+    width: 100%; padding: 12px; font-size: 1rem;
+    border: 1.5px solid #cbd5e1; border-radius: 10px; margin-bottom: 14px;
+  }
+  input[type=text]:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button {
+    background: var(--accent); color: #fff; border: none; border-radius: 10px;
+    padding: 13px 22px; font-size: 1rem; font-weight: 600; cursor: pointer; width: 100%;
+  }
+  button:disabled { background: #94a3b8; cursor: not-allowed; }
+  .progression { font-size: .85rem; color: #64748b; margin-bottom: 8px; }
+  .barre { height: 6px; background: #e2e8f0; border-radius: 3px; margin-bottom: 20px; }
+  .barre > div { height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s; }
+  .question { font-size: 1.1rem; font-weight: 600; margin-bottom: 16px; line-height: 1.4; }
+  .choix { display: flex; flex-direction: column; gap: 10px; }
+  .choix button {
+    background: #f8fafc; color: #111827; border: 1.5px solid #cbd5e1;
+    text-align: left; padding: 13px 16px; font-weight: 500; width: 100%;
+  }
+  .choix button:hover:not(:disabled) { border-color: var(--accent); }
+  .choix button.selectionnee { border-color: var(--accent); background: #eef2ff; }
+  .consigne-multi { font-size: .85rem; color: #64748b; margin: -8px 0 12px; }
+  #btn-valider { margin-top: 14px; }
+  .choix button.bonne { background: #dcfce7; border-color: var(--ok); color: #14532d; }
+  .choix button.mauvaise { background: #fee2e2; border-color: var(--ko); color: #7f1d1d; }
+  .verdict { margin-top: 16px; font-weight: 700; }
+  .verdict.ok { color: var(--ok); }
+  .verdict.ko { color: var(--ko); }
+  .score-final { font-size: 2.2rem; font-weight: 800; color: var(--accent); text-align: center; margin: 10px 0; }
+  .envoi { text-align: center; font-size: .9rem; color: #64748b; margin-top: 10px; }
+  .envoi.err { color: var(--ko); }
+  .cache { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <!-- Écran 1 : accueil -->
+  <section id="ecran-accueil" class="card">
+    <h1 id="titre-qcm">QCM</h1>
+    <p class="sous" id="sous-titre"></p>
+    <label for="champ-nom">Votre nom et prénom</label>
+    <input type="text" id="champ-nom" placeholder="Ex. : Marie Dupont" autocomplete="name" />
+    <button id="btn-demarrer">Commencer le QCM</button>
+  </section>
+
+  <!-- Écran 2 : question -->
+  <section id="ecran-quiz" class="card cache">
+    <p class="progression" id="progression"></p>
+    <div class="barre"><div id="barre-progression"></div></div>
+    <p class="question" id="texte-question"></p>
+    <div class="choix" id="zone-choix"></div>
+    <p class="verdict cache" id="verdict"></p>
+  </section>
+
+  <!-- Écran 3 : résultat -->
+  <section id="ecran-fin" class="card cache">
+    <h1 style="text-align:center">Résultat</h1>
+    <p class="score-final" id="score-final"></p>
+    <p style="text-align:center; color:#64748b" id="message-final"></p>
+    <p class="envoi" id="statut-envoi"></p>
+  </section>
+</main>
+
+<script>
+// ================== À PERSONNALISER ==================
+const CONFIG = {
+  titre: 'QCM Travail en Hauteur - Brochure Ed6110',
+  // Collez ici l'URL de votre Application Web Apps Script (voir le mode d'emploi
+  // en commentaire tout en haut de ce fichier) :
+  URL_SCRIPT: 'https://script.google.com/macros/s/AKfycbwCcucuWatMwJcwUnbdfH43gxN6CMwyFRHilRZ8j0SXUNJP9plnLRz53B0nD8-f_xsX/exec',
+  NB_QUESTIONS: 12,   // nombre de questions tirées à chaque partie
+};
+
+// ====== BANQUE DE QUESTIONS (remplacez par les vôtres) ======
+const BANQUE = [
+
+  { q: 'Qu est-ce qui distingue une chute de hauteur d une chute de plain-pied ? ', choix: ['L existence d une dénivellation', 'Le type de surface d impact', 'La vitesse de la chute'], bonne: 0 },
+  { q: 'Dans les statistiques françaises de 2012, les chutes de hauteur constituent quelle cause d accidents du travail mortels ?', choix: ['La première cause', 'La deuxième cause, après le risque routier', 'La troisième cause, après le risque routier et le risque électrique'], bonne: 1 },
+  { q: 'Quels sont les chiffres clés cités pour l année 2012 ?', choix: ['52 décès en France', '16,6 % du nombre total de journées de travail perdues par incapacité temporaire', 'Plus de 500 décès en France'], bonnes: [0, 1] },
+  { q: 'Quelle est la situation la plus accidentogène en nombre et en gravité « invalidité » (IP) , selon la brochure ?', choix: ['Les chutes depuis les échafaudages', 'Les chutes dans les escaliers', 'Les chutes depuis les toitures'], bonne: 1 },
+  { q: 'Quelle situation de travail reste le « point noir » en termes de décès toutes situations confondues ?', choix: ['Le travail sur les toitures, terrasses et verrières', 'Le travail sur échelles et escabeaux', 'La descente de véhicules à l arrêt'], bonne: 0 },
+  { q: 'Dans quel secteur d activité constate-t-on la plus forte proportion de chutes de hauteur et la plus grande gravité ?', choix: ['La métallurgie', 'Les transports et l énergie', 'Le bâtiment et les travaux publics (BTP)'], bonne: 2 },
+  { q: 'Une chute de faible hauteur (depuis un tabouret ou un marchepied par exemple) ne peut pas avoir de conséquences très graves.', choix: ['Vrai', 'Faux'], bonne: 1 },
+  { q: 'À quels moments la démarche de prévention des chutes de hauteur doit-elle être conduite ?', choix: ['Dès la conception d un ouvrage', 'Dès la conception des équipements de travail', 'Dans l analyse du poste de travail et du mode opératoire (installation, maintenance)', 'Uniquement après le premier accident survenu'], bonnes: [0, 1, 2] },
+  { q: 'Quel est LE PREMIER principe à rechercher dans l ordre des priorités de la démarche de prévention ?', choix: ['Éviter le risque (par exemple travailler depuis le sol)', 'Évaluer les risques qui ne peuvent être évités', 'Donner la priorité aux protections individuelles'], bonne: 0 },
+  { q: 'Sur un chantier de BTP, quel exemple illustre le principe « combattre les risques à la source » ?', choix: ['Mettre en place un filet horizontal sur consoles en contrebas de la rive de dalle', 'Mettre en place un garde-corps périphérique temporaire en rive de dalle', 'Distribuer des harnais à tous les intervenants'], bonne: 1 },
+  { q: 'Quelle priorité doit être donnée dans la démarche de prévention ?', choix: ['La protection individuelle sur la protection collective', 'La protection collective sur la protection individuelle', 'Aucune priorité, les deux sont équivalentes'], bonne: 1 },
+  { q: 'Lorsque les travaux en hauteur sont effectués par une entreprise extérieure, quels documents permettent de formaliser les mesures de prévention ?', choix: ['Un plan de prévention', 'Un PPSPS (plan particulier de sécurité et de protection de la santé) pour les chantiers soumis à la coordination SPS', 'Une simple fiche de poste'], bonnes: [0, 1] },
+  { q: 'Quelles sont les obligations du chef d établissement pour les interventions en hauteur ?', choix: ['Concevoir un lieu de travail sécurisé', 'Former le personnel à l utilisation des installations et équipements', 'S assurer de l adéquation des moyens et de leur conformité aux règles techniques', 'Supprimer toute intervention en hauteur sans exception'], bonnes: [0, 1, 2] },
+  { q: 'Dans quel ordre croissant de priorité doit-on choisir la protection contre les chutes de hauteur ?', choix: ['1) Protections permanentes collectives (garde-corps, acrotères) 2) Équipements temporaires à protection collective (échafaudages, PEMP, filets) 3)Équipements de protection individuelle (harnais, système d arrêt de chute)', '1)Équipements de protection individuelle (harnais, système d arrêt de chute) 2) Équipements temporaires à protection collective (échafaudages, PEMP, filets) 3) Protections permanentes collectives (garde-corps, acrotères)', '1)Équipements de protection individuelle (harnais, système d arrêt de chute) 2) Protections permanentes collectives (garde-corps, acrotères) 3) Équipements temporaires à protection collective (échafaudages, PEMP, filets)'], bonne: 0 },
+  { q: 'Dans quel cas peut-on recourir à un équipement de protection individuelle avec système d arrêt de chute ?', choix: ['Dès que le travail est à plus de 3 mètres', 'Uniquement en cas d impossibilité technique de mettre en œuvre des protections collectives', 'Toujours en complément d un garde-corps'], bonne: 1 },
+  { q: 'Selon l article R 4323-61 du Code du travail, un système d arrêt de chute ne doit pas permettre une chute libre de plus de :', choix: ['0,50 mètre', '1 mètre', '3 mètres'], bonne: 1 },
+  { q: 'Que se passe-t-il si une chute libre d un mètre s effectue sans dispositif d absorption d énergie ?', choix: ['L utilisateur est soumis à un effort d environ 600 daN, valeur acceptable', 'L utilisateur est soumis à un effort de l ordre de 1 200 daN, préjudiciable à sa santé', 'L utilisateur est soumis à un effort de 3 000 daN'], bonne: 1 },
+  { q: 'Quelle est la valeur limite d effort prise en compte dans la norme NF EN 363 (systèmes d arrêt des chutes) ?', choix: ['600 daN', '1 000 daN', '1 200 daN'], bonne: 0 },
+  { q: 'Un garde-corps pour lieux de travail (norme NF E 85-015) est constitué de quels éléments ?', choix: ['Une lisse (hauteur comprise entre 1 m et 1,10 m)', 'Une sous-lisse', 'Une plinthe', 'Un filet de retenue'], bonnes: [0, 1, 2] },
+  { q: 'Concernant les travaux en hauteur et les compétences, quelles affirmations sont exactes ?', choix: ['Tout salarié exposé à un risque de chute de hauteur doit avoir reçu une formation et les instructions nécessaires', 'Certaines interventions en hauteur sont interdites aux jeunes travailleurs', 'L aptitude au travail en hauteur n a pas besoin d être vérifiée'], bonnes: [0, 1] },
+
+];
+// ======================================================
+
+// --- Tirage aléatoire (mélange de Fisher-Yates) ---
+function tirerQuestions(banque, n) {
+  const copie = banque.slice();
+  for (let i = copie.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copie[i], copie[j]] = [copie[j], copie[i]];
+  }
+  return copie.slice(0, Math.min(n, copie.length));
+}
+
+// --- État ---
+let questions = [], index = 0, score = 0, reponsesEleve = [], verrouille = false;
+
+const $ = (id) => document.getElementById(id);
+
+function afficher(id) {
+  ['ecran-accueil', 'ecran-quiz', 'ecran-fin'].forEach(e => $(e).classList.add('cache'));
+  $(id).classList.remove('cache');
+}
+
+// --- Démarrage ---
+$('titre-qcm').textContent = CONFIG.titre;
+$('sous-titre').textContent =
+  'Un tirage de ' + Math.min(CONFIG.NB_QUESTIONS, BANQUE.length) +
+  ' questions parmi ' + BANQUE.length + ' vous sera proposé. Chaque partie est différente !';
+
+$('btn-demarrer').addEventListener('click', () => {
+  const nom = $('champ-nom').value.trim();
+  if (!nom) { $('champ-nom').focus(); $('champ-nom').style.borderColor = '#dc2626'; return; }
+  $('champ-nom').style.borderColor = '#cbd5e1';
+  questions = tirerQuestions(BANQUE, CONFIG.NB_QUESTIONS);
+  questions.forEach(q => {
+    // on mémélange aussi l'ordre des choix
+    const bonnesIdx = q.bonnes || [q.bonne]; // choix unique : une seule bonne réponse
+    q.multiple = !!q.bonnes;
+    const pairs = q.choix.map((c, i) => ({ c, ok: bonnesIdx.includes(i) }));
+    for (let i = pairs.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pairs[i], pairs[j]] = [pairs[j], pairs[i]];
+    }
+    q.choixMelanges = pairs;
+  });
+  index = 0; score = 0; reponsesEleve = [];
+  afficher('ecran-quiz');
+  montrerQuestion();
+});
+
+// --- Affichage d'une question ---
+let selection = new Set(); // réponses sélectionnées (index des choix)
+
+function montrerQuestion() {
+  verrouille = false;
+  selection = new Set();
+  const q = questions[index];
+  $('progression').textContent = 'Question ' + (index + 1) + ' sur ' + questions.length;
+  $('barre-progression').style.width = (index / questions.length * 100) + '%';
+  $('texte-question').textContent = q.q;
+  $('verdict').classList.add('cache');
+  const ancienneConsigne = document.querySelector('.consigne-multi');
+  if (ancienneConsigne) ancienneConsigne.remove();
+  const zone = $('zone-choix');
+  zone.innerHTML = '';
+
+  if (q.multiple) {
+    const consigne = document.createElement('p');
+    consigne.className = 'consigne-multi';
+    consigne.textContent = 'Sélectionnez toutes les bonnes réponses (' + q.choixMelanges.filter(p => p.ok).length + '), puis validez.';
+    $('texte-question').after(consigne);
+  }
+  q.choixMelanges.forEach((p, i) => {
+    const b = document.createElement('button');
+    b.textContent = p.c;
+    b.addEventListener('click', () => {
+      if (verrouille) return;
+      if (q.multiple) {
+        if (selection.has(i)) { selection.delete(i); b.classList.remove('selectionnee'); }
+        else { selection.add(i); b.classList.add('selectionnee'); }
+      } else {
+        // choix unique : on remplace la sélection
+        selection = new Set([i]);
+        Array.from(zone.children).forEach((x, k) => {
+          if (x.id !== 'btn-valider') x.classList.toggle('selectionnee', k === i);
+        });
+      }
+    });
+    zone.appendChild(b);
+  });
+  const valider = document.createElement('button');
+  valider.id = 'btn-valider';
+  valider.textContent = 'Valider ma réponse';
+  valider.addEventListener('click', () => validerReponse());
+  zone.appendChild(valider);
+}
+
+// --- Validation de la réponse ---
+function validerReponse() {
+  if (verrouille || selection.size === 0) return;
+  verrouille = true;
+  const q = questions[index];
+  const nbBonnes = q.choixMelanges.filter(p => p.ok).length;
+  const correct = q.multiple
+    ? selection.size === nbBonnes && Array.from(selection).every(i => q.choixMelanges[i].ok)
+    : q.choixMelanges[Array.from(selection)[0]].ok;
+  if (correct) score++;
+  reponsesEleve.push((correct ? '✓' : '✗') + ' ' + q.q);
+  const boutons = Array.from($('zone-choix').children).filter(b => b.id !== 'btn-valider');
+  boutons.forEach((b, k) => {
+    b.disabled = true;
+    if (q.choixMelanges[k].ok) b.classList.add('bonne');
+    else if (selection.has(k)) b.classList.add('mauvaise');
+  });
+  const v = $('verdict');
+  v.textContent = correct ? 'Bonne réponse !' : 'Réponse incorrecte.';
+  if (!correct && q.multiple) v.textContent += ' (il fallait toutes les bonnes réponses)';
+  v.className = 'verdict ' + (correct ? 'ok' : 'ko');
+  v.classList.remove('cache');
+  $('btn-valider').disabled = true;
+  setTimeout(() => {
+    index++;
+    if (index < questions.length) montrerQuestion();
+    else terminer();
+  }, 2000);
+}
+
+// --- Fin ---
+function terminer() {
+  $('barre-progression').style.width = '100%';
+  $('score-final').textContent = score + ' / ' + questions.length;
+  const pct = score / questions.length;
+  $('message-final').textContent =
+    pct === 1 ? 'Parfait, un sans-faute !' :
+    pct >= .7 ? 'Très bien, continuez comme ça.' :
+    pct >= .5 ? 'C’est un début, révisez encore un peu.' :
+                'Il faut réviser ce chapitre.';
+  afficher('ecran-fin');
+  envoyerResultats();
+}
+
+// --- Envoi vers Google Sheets ---
+async function envoyerResultats() {
+  const statut = $('statut-envoi');
+  if (!CONFIG.URL_SCRIPT) {
+    statut.textContent = '(Envoi non configuré : renseignez CONFIG.URL_SCRIPT pour enregistrer les résultats.)';
+    statut.className = 'envoi';
+    return;
+  }
+  statut.textContent = 'Enregistrement du score…';
+  statut.className = 'envoi';
+  try {
+    const body = JSON.stringify({
+      nom: $('champ-nom').value.trim(),
+      score: score,
+      total: questions.length,
+      detail: reponsesEleve.join(' | '),
+    });
+    await fetch(CONFIG.URL_SCRIPT, {
+      method: 'POST',
+      // "no-cors" : l'Apps Script renvoie une réponse opaque mais reçoit bien les données
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: body,
+    });
+    statut.textContent = '✔ Score enregistré. Merci !';
+  } catch (err) {
+    statut.textContent = '⚠ Impossible d’enregistrer le score. Prévenez votre formateur.';
+    statut.className = 'envoi err';
+  }
+}
+</script>
+</body>
+</html>
